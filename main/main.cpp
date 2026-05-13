@@ -3,6 +3,36 @@
 #include "CST820.h"
 #include "soc/gpio_num.h"
 #include "freertos/FreeRTOS.h"
+#include "esp_littlefs.h"
+
+static const char *TAG = "app";
+
+static void mount_littlefs() {
+    esp_vfs_littlefs_conf_t conf = {
+        .base_path = "/lfs",
+        .partition_label = "storage",
+        .format_if_mount_failed = true,
+        .dont_mount = false,
+    };
+    esp_err_t err = esp_vfs_littlefs_register(&conf);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "littlefs mount failed: %s", esp_err_to_name(err));
+        return;
+    }
+    size_t total = 0, used = 0;
+    esp_littlefs_info(conf.partition_label, &total, &used);
+    ESP_LOGI(TAG, "littlefs mounted: %u/%u bytes used", (unsigned)used, (unsigned)total);
+}
+
+static uint32_t bump_boot_count() {
+    uint32_t n = 0;
+    FILE *f = fopen("/lfs/boot.cnt", "rb");
+    if (f) { fread(&n, sizeof(n), 1, f); fclose(f); }
+    n++;
+    f = fopen("/lfs/boot.cnt", "wb");
+    if (f) { fwrite(&n, sizeof(n), 1, f); fclose(f); }
+    return n;
+}
 
 #define LGFX_USE_V1
 #include <LovyanGFX.hpp>
@@ -71,6 +101,19 @@ static LGFX tft; // declare display variable
 
 extern "C" void app_main()
 {
+    mount_littlefs();
+    uint32_t boots = bump_boot_count();
+
+    char hello[128] = {0};
+    FILE *f = fopen("/lfs/hello.txt", "r");
+    if (f) {
+        size_t n = fread(hello, 1, sizeof(hello) - 1, f);
+        hello[n] = 0;
+        fclose(f);
+    } else {
+        snprintf(hello, sizeof(hello), "(hello.txt not found)");
+    }
+
     touch.begin();
 
     tft.init();
@@ -81,10 +124,16 @@ extern "C" void app_main()
     tft.setTextColor(TFT_WHITE, TFT_BLACK);
     tft.setTextSize(2);
     tft.setCursor(10, 10);
-    tft.println("Hello ESP32!");
+    tft.printf("Boot #%lu\n", (unsigned long)boots);
 
-    tft.drawRect(10, 50, 220, 40, TFT_CYAN);
-    tft.setCursor(20, 60);
+    tft.setTextSize(1);
+    tft.setCursor(10, 40);
+    tft.setTextColor(TFT_GREEN);
+    tft.println(hello);
+
+    tft.drawRect(10, 90, 220, 40, TFT_CYAN);
+    tft.setCursor(20, 100);
+    tft.setTextSize(2);
     tft.setTextColor(TFT_YELLOW);
     tft.println("Touch the screen");
 

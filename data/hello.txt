@@ -1,0 +1,2 @@
+Hello from LittleFS!
+This file is packed into the 'storage' partition.
