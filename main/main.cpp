@@ -9,6 +9,7 @@
 
 #define LGFX_USE_V1
 #include <LovyanGFX.hpp>
+#include "claude_icon.h"
 
 #include "esp_wifi.h"
 #include "esp_event.h"
@@ -73,7 +74,7 @@ static LGFX tft;
 // ── Colors ────────────────────────────────────────────────────────────────────
 static const uint32_t C_BG      = 0x1A1A1A;
 static const uint32_t C_CARD    = 0x2C2926;
-static const uint32_t C_ORANGE  = 0xD4956A;
+static const uint32_t C_ORANGE  = 0xDE7356;
 static const uint32_t C_BAR_BG  = 0x4A4540;
 static const uint32_t C_SUBTEXT = 0x9A9088;
 static const uint32_t C_DIVIDER = 0x3A3530;
@@ -95,16 +96,17 @@ struct UsageData {
     int  session_pct  = 0;
     int  weekly_pct   = 0;
     int  design_pct   = 0;
-    char session_reset[24] = "--:-- UTC";
-    char weekly_reset[24]  = "--:-- UTC";
+    char session_reset[24] = "--:--";
+    char weekly_reset[24]  = "--:--";
     bool valid = false;
 };
 
 static UsageData s_usage;
 static char      s_token[TOKEN_MAX_LEN] = "";
-static bool      s_wifi_ok  = false;
-static bool      s_fetching = false;
-static int       s_next_fetch_s = 0;   // countdown seconds
+static bool          s_wifi_ok  = false;
+static bool          s_fetching = false;
+static int           s_next_fetch_s = 0;
+static volatile uint32_t s_data_version = 0;
 
 // ── NVS ───────────────────────────────────────────────────────────────────────
 static void nvs_load_token() {
@@ -191,12 +193,17 @@ static esp_err_t http_event_cb(esp_http_client_event_t *evt) {
 }
 
 static void parse_reset_time(const char *iso, char *out, int len) {
-    // "2026-05-19T08:09:59.915380+00:00" -> "08:09 UTC"
+    // "2026-05-19T08:09:59.915380+00:00" -> "15:09" (UTC+7)
     const char *t = strchr(iso, 'T');
-    if (t && strlen(t) >= 6)
-        snprintf(out, len, "%.2s:%.2s UTC", t + 1, t + 4);
-    else
+    if (t && strlen(t) >= 6) {
+        char hh[3] = {t[1], t[2], '\0'};
+        char mm[3] = {t[4], t[5], '\0'};
+        int h = atoi(hh) + 7;
+        if (h >= 24) h -= 24;
+        snprintf(out, len, "%02d:%s", h, mm);
+    } else {
         strncpy(out, iso, len - 1);
+    }
 }
 
 static bool fetch_usage() {
@@ -261,6 +268,7 @@ static bool fetch_usage() {
 
     xSemaphoreTake(s_data_mtx, portMAX_DELAY);
     s_usage = ud;
+    s_data_version++;
     xSemaphoreGive(s_data_mtx);
 
     ESP_LOGI(TAG, "Usage: session=%d%% weekly=%d%% design=%d%%",
@@ -288,23 +296,23 @@ static void draw_usage_block(int x, int y, int w,
                              const char *label, int pct,
                              const char *reset_str)
 {
-    tft.setTextSize(1);
+    tft.setTextSize(2);
     tft.setTextColor(COL(0xFFFFFF));
     tft.setCursor(x, y);
     tft.print(label);
 
     char pct_str[8];
     snprintf(pct_str, sizeof(pct_str), "%d%%", pct);
-    int pw = strlen(pct_str) * 6;
+    int pw = strlen(pct_str) * 12;
     tft.setCursor(x + w - pw, y);
     tft.setTextColor(COL(C_ORANGE));
     tft.print(pct_str);
 
-    draw_bar(x, y + 13, w, 8, pct);
+    draw_bar(x, y + 20, w, 8, pct);
 
     tft.setTextSize(1);
     tft.setTextColor(COL(C_SUBTEXT));
-    tft.setCursor(x, y + 27);
+    tft.setCursor(x, y + 32);
     tft.print(reset_str);
 }
 
@@ -322,7 +330,7 @@ static void draw_screen(const UsageData &ud) {
     tft.setTextSize(1);
     tft.setTextColor(COL(C_SUBTEXT));
     tft.setCursor(90, 10);
-    tft.print("Usage Monitor");
+    tft.print("Usage");
 
     uint32_t dot_col = s_wifi_ok ? C_GREEN : C_RED;
     tft.fillCircle(310, 10, 5, COL(dot_col));
@@ -336,34 +344,34 @@ static void draw_screen(const UsageData &ud) {
     int cw = 284;  // content width
 
     // — Current Session —
-    tft.setTextSize(1);
+    tft.setTextSize(2);
     tft.setTextColor(COL(C_SUBTEXT));
-    tft.setCursor(cx, 37);
-    tft.print("CURRENT SESSION");
+    tft.setCursor(cx, 35);
+    tft.print("SESSION");
 
     if (!ud.valid) {
         tft.setTextColor(COL(C_SUBTEXT));
         tft.setCursor(cx, 58);
         tft.print(s_token[0] == '\0' ? "No token set" : "Waiting...");
     } else {
-        draw_usage_block(cx, 51, cw, "All models", ud.session_pct, ud.session_reset);
+        draw_usage_block(cx, 55, cw, "All models", ud.session_pct, ud.session_reset);
     }
 
     // section divider
-    tft.fillRect(cx, 96, cw, 1, COL(C_DIVIDER));
+    tft.fillRect(cx, 100, cw, 1, COL(C_DIVIDER));
 
     // — Weekly Limits —
-    tft.setTextSize(1);
+    tft.setTextSize(2);
     tft.setTextColor(COL(C_SUBTEXT));
-    tft.setCursor(cx, 105);
-    tft.print("WEEKLY LIMITS");
+    tft.setCursor(cx, 107);
+    tft.print("WEEKLY");
 
     if (ud.valid) {
-        draw_usage_block(cx, 119, cw, "All models",    ud.weekly_pct, ud.weekly_reset);
+        draw_usage_block(cx, 127, cw, "All models",    ud.weekly_pct, ud.weekly_reset);
 
-        tft.fillRect(cx, 159, cw, 1, COL(C_DIVIDER));
+        tft.fillRect(cx, 172, cw, 1, COL(C_DIVIDER));
 
-        draw_usage_block(cx, 167, cw, "Claude Design", ud.design_pct, ud.weekly_reset);
+        draw_usage_block(cx, 179, cw, "Design", ud.design_pct, ud.weekly_reset);
     } else {
         tft.setTextColor(COL(C_SUBTEXT));
         tft.setCursor(cx, 130);
@@ -372,6 +380,7 @@ static void draw_screen(const UsageData &ud) {
 
     // ── Status bar (y=222-240) ───────────────────────────────────────────────
     tft.fillRect(8, 223, 304, 1, COL(C_DIVIDER));
+    tft.fillRect(0, 224, 320, 16, COL(C_BG));
 
     tft.setTextSize(1);
     if (s_fetching) {
@@ -393,6 +402,49 @@ static void draw_screen(const UsageData &ud) {
         snprintf(buf, sizeof(buf), "Next update: %ds", s_next_fetch_s);
         tft.print(buf);
     }
+}
+
+static void draw_status_bar() {
+    tft.fillRect(0, 224, 320, 16, COL(C_BG));
+    tft.setTextSize(1);
+    if (s_fetching) {
+        tft.setTextColor(COL(C_YELLOW));
+        tft.setCursor(12, 229);
+        tft.print("Fetching...");
+    } else if (!s_wifi_ok) {
+        tft.setTextColor(COL(C_RED));
+        tft.setCursor(12, 229);
+        tft.print("WiFi: connecting...");
+    } else if (s_token[0] == '\0') {
+        tft.setTextColor(COL(C_SUBTEXT));
+        tft.setCursor(12, 229);
+        tft.print("Send token via Serial");
+    } else {
+        tft.setTextColor(COL(C_SUBTEXT));
+        tft.setCursor(12, 229);
+        char buf[32];
+        snprintf(buf, sizeof(buf), "Next update: %ds", s_next_fetch_s);
+        tft.print(buf);
+    }
+}
+
+// ── Boot logo ─────────────────────────────────────────────────────────────────
+static void draw_boot_logo() {
+    tft.fillScreen(COL(C_BG));
+
+    // Center icon on 320x240 landscape screen
+    int ix = (320 - CLAUDE_ICON_W) / 2;
+    int iy = (240 - CLAUDE_ICON_H) / 2 - 16;
+
+    // drawPng handles color + alpha internally
+    tft.drawPng(claude_icon_png, CLAUDE_ICON_SIZE, ix, iy);
+
+    // "Claude" label below icon
+    tft.setTextSize(3);
+    tft.setTextColor(COL(C_ORANGE));
+    // size-3 char = 18px wide; "Claude" = 6 chars = 108px
+    tft.setCursor((320 - 108) / 2, iy + CLAUDE_ICON_H + 8);
+    tft.print("Claude");
 }
 
 // ── Serial task ───────────────────────────────────────────────────────────────
@@ -465,12 +517,18 @@ extern "C" void app_main()
 
     s_data_mtx = xSemaphoreCreateMutex();
 
-    // Display
+    // Display — boot logo with fade-in
     touch.begin();
     tft.init();
     tft.setRotation(1);
-    tft.setBrightness(220);
-    draw_screen(s_usage);  // initial blank screen
+    tft.setBrightness(0);
+    draw_boot_logo();
+    for (int b = 0; b <= 220; b += 4) {
+        tft.setBrightness(b);
+        vTaskDelay(pdMS_TO_TICKS(12));  // ~660ms total fade
+    }
+    vTaskDelay(pdMS_TO_TICKS(800));     // hold logo 0.8s
+    draw_screen(s_usage);
 
     // WiFi
     wifi_init();
@@ -479,14 +537,37 @@ extern "C" void app_main()
     xTaskCreate(serial_task, "serial", 4096,  NULL, 5, NULL);
     xTaskCreate(fetch_task,  "fetch",  12288, NULL, 4, &s_fetch_task_handle);
 
-    // Main loop: refresh display every second
+    // Main loop: full redraw only on data/WiFi change, status bar every second
+    uint32_t last_version  = UINT32_MAX;
+    bool     last_wifi     = false;
+    bool     touch_pending = false;
+
     while (true) {
+        // Touch check
+        uint16_t tx, ty; uint8_t gesture;
+        if (touch.getTouch(&tx, &ty, &gesture) && !touch_pending) {
+            touch_pending = true;
+            if (s_fetch_task_handle)
+                xTaskNotifyGive(s_fetch_task_handle);
+        } else if (!touch.getTouch(&tx, &ty, &gesture)) {
+            touch_pending = false;
+        }
+
         UsageData ud;
         xSemaphoreTake(s_data_mtx, portMAX_DELAY);
         ud = s_usage;
+        uint32_t ver = s_data_version;
         xSemaphoreGive(s_data_mtx);
 
-        draw_screen(ud);
+        bool wifi = s_wifi_ok;
+        if (ver != last_version || wifi != last_wifi) {
+            draw_screen(ud);
+            last_version = ver;
+            last_wifi    = wifi;
+        } else {
+            draw_status_bar();
+        }
+
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }
